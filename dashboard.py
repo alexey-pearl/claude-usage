@@ -189,6 +189,9 @@ def load_data(db_mtime):
     conn.close()
     df["date"] = pd.to_datetime(df["date"])
     df["account"] = df["account"].fillna(DEFAULT_ACCOUNT)
+    # A NULL cost means ingest has no price for the model (see
+    # ingest.PRICING_HISTORY); <synthetic> rows have no tokens to price.
+    df["unpriced"] = df["total_cost"].isna() & (df["model"] != SYNTHETIC_MODEL)
     df["total_cost"] = df["total_cost"].fillna(0.0)
     df["is_subagent"] = df["is_subagent"].fillna(0).astype(bool)
 
@@ -205,6 +208,8 @@ def load_data(db_mtime):
 
 # Mirrors ingest.DEFAULT_ACCOUNT (the ~/.claude config dir).
 DEFAULT_ACCOUNT = "default"
+# Mirrors ingest.SYNTHETIC_MODEL.
+SYNTHETIC_MODEL = "<synthetic>"
 ATTRIBUTION_COLUMNS = ("attribution_mcp_server", "attribution_mcp_tool", "attribution_skill")
 # Mirrors ingest.CHARS_PER_TOKEN, which computes tool_calls.result_tokens_est.
 CHARS_PER_TOKEN_EST = 4
@@ -862,6 +867,14 @@ def render_cost_hero(df, prior_df=None):
         f'</div>',
         unsafe_allow_html=True,
     )
+    unpriced = df[df["unpriced"]]
+    if not unpriced.empty:
+        models = ", ".join(sorted(unpriced["model"].fillna("(none)").unique()))
+        st.warning(
+            f"{len(unpriced):,} turns aren't counted in this total: no price is set "
+            f"for {models}. Add the model to PRICING_HISTORY in ingest.py and run "
+            f"`ingest.py --reprice`."
+        )
 
 
 def render_kpi_band(df, prior_df=None):

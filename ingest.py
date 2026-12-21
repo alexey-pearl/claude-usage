@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 
 def _find_gh():
@@ -62,44 +63,113 @@ DEFAULT_ACCOUNT = "default"
 PR_LOOKUP_LIMIT_PER_RUN = 50
 PR_CACHE_TTL_SECONDS = 24 * 3600
 
-# USD per million tokens, by model family and the date each rate took effect.
-# Cache read/write are multiples of the base input rate: read = 0.1x input,
-# write = 1.25x input @5m TTL / 2x input @1h TTL.
+# Claude API list prices, USD per million tokens, from
+# https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-21).
 #
-# Cost is computed and stored PER ROW at ingest time using the rate in effect
-# on that row's date, so historical rows keep the price actually billed even
-# after a rate changes here. When a price changes, APPEND a new
-# (model_prefix, effective_from, input, output) entry; never edit/remove an
-# old one.
-PRICING_HISTORY = [
-    # (model_prefix, effective_from, input_$_per_mtok, output_$_per_mtok)
-    ("claude-opus-5", "2000-01-01", 5.00, 25.00),
-    ("claude-sonnet-5", "2000-01-01", 2.00, 10.00),
-    ("claude-sonnet-4-6", "2000-01-01", 3.00, 15.00),
-    ("claude-haiku-4-5", "2000-01-01", 1.00, 5.00),
-]
-CACHE_READ_MULTIPLIER = 0.1
+# Each entry gives input, output and cache-read rates. Cache reads are listed
+# per model because their ratio to input differs: 0.1x on most models, 0.05x
+# on Opus 5.5 / Sonnet 5.5, 0.025x on Fable and Mythos 5.1 / 5.2, and a flat
+# $1 on Fable / Mythos 5. Cache writes are the same ratio everywhere: 1.25x
+# input for the 5-minute TTL, 2x for 1 hour.
+#
+# A model_id matches the exact model name Claude Code records, or that name
+# plus a date suffix (claude-haiku-4-5 matches claude-haiku-4-5-20251001). It
+# never matches a longer name, so claude-opus-5 doesn't price claude-opus-5-5,
+# and a model missing from this table is stored unpriced (NULL cost) and
+# reported by ingest instead of silently getting a neighbour's rate.
+#
+# When a price changes, APPEND an entry with the new effective_from date and
+# keep the old one, so rows from before the change keep the rate billed then.
+# To correct a wrong entry, edit it and run `ingest.py --reprice`, which
+# recomputes every stored row from its token counts.
+
+
+class ModelPrice(NamedTuple):
+    model_id: str
+    effective_from: str
+    input: float
+    output: float
+    cache_read: float
+
+
+class LongPromptTier(NamedTuple):
+    prompt_token_threshold: int
+    input: float
+    output: float
+    cache_read: float
+
+
+PRICING_HISTORY = (
+    ModelPrice("claude-fable-5-2", "2000-01-01", 8.00, 40.00, 0.20),
+    ModelPrice("claude-mythos-5-2", "2000-01-01", 8.00, 40.00, 0.20),
+    ModelPrice("claude-fable-5-1", "2000-01-01", 10.00, 50.00, 0.25),
+    ModelPrice("claude-mythos-5-1", "2000-01-01", 10.00, 50.00, 0.25),
+    ModelPrice("claude-fable-5", "2000-01-01", 10.00, 50.00, 1.00),
+    ModelPrice("claude-mythos-5", "2000-01-01", 10.00, 50.00, 1.00),
+    ModelPrice("claude-opus-5-5", "2000-01-01", 4.00, 20.00, 0.20),
+    ModelPrice("claude-opus-5", "2000-01-01", 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-8", "2000-01-01", 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-7", "2000-01-01", 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-6", "2000-01-01", 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-5", "2000-01-01", 5.00, 25.00, 0.50),
+    ModelPrice("claude-sonnet-5-5", "2000-01-01", 2.00, 10.00, 0.10),
+    ModelPrice("claude-sonnet-5", "2000-01-01", 2.00, 10.00, 0.20),
+    ModelPrice("claude-sonnet-4-6", "2000-01-01", 3.00, 15.00, 0.30),
+    ModelPrice("claude-sonnet-4-5", "2000-01-01", 3.00, 15.00, 0.30),
+    ModelPrice("claude-haiku-5-5", "2000-01-01", 0.10, 0.50, 0.01),
+    ModelPrice("claude-haiku-4-5", "2000-01-01", 1.00, 5.00, 0.10),
+)
+# A request whose prompt (input + cache writes + cache reads) is over the
+# threshold pays these rates for the whole request instead.
+LONG_PROMPT_PRICING = {
+    "claude-haiku-5-5": LongPromptTier(100_000, 0.50, 2.50, 0.05),
+}
 CACHE_WRITE_5M_MULTIPLIER = 1.25
 CACHE_WRITE_1H_MULTIPLIER = 2.0
+# Fast mode (usage.speed == FAST_SPEED) is 2x input and output on every model
+# that offers it, and cache multipliers apply on top of the fast input rate.
+FAST_SPEED = "fast"
+FAST_MODE_MULTIPLIER = 2.0
+# Pseudo-model Claude Code writes for locally generated messages (errors,
+# interruptions); always zero tokens, so it's never a missing price.
+SYNTHETIC_MODEL = "<synthetic>"
 
 
-def resolve_price(model, event_date):
-    """Latest (input, output) rate for `model` with effective_from <= event_date."""
+def _model_matches(model, model_id):
+    """True for model_id itself or model_id plus a -YYYYMMDD date suffix."""
+    if model == model_id:
+        return True
+    if not model.startswith(model_id):
+        return False
+    suffix = model[len(model_id):]
+    return len(suffix) == 9 and suffix[0] == "-" and suffix[1:].isdigit()
+
+
+def resolve_price(model, event_date, prompt_tokens=0, speed=None):
+    """(input, output, cache_read) $/MTok for one request, or (None,)*3 if the
+    model isn't in PRICING_HISTORY. Uses the latest entry whose effective_from
+    is on or before event_date, then the long-prompt tier and fast mode."""
     if not model:
-        return (None, None)
-    best = None
-    for prefix, effective_from, in_price, out_price in PRICING_HISTORY:
-        if model.startswith(prefix) and effective_from <= event_date:
-            if best is None or effective_from > best[0]:
-                best = (effective_from, in_price, out_price)
-    if best is None:
-        return (None, None)
-    return (best[1], best[2])
+        return (None, None, None)
+    matches = [
+        entry for entry in PRICING_HISTORY
+        if entry.effective_from <= event_date and _model_matches(model, entry.model_id)
+    ]
+    if not matches:
+        return (None, None, None)
+    entry = max(matches, key=lambda e: e.effective_from)
+    prices = (entry.input, entry.output, entry.cache_read)
+    tier = LONG_PROMPT_PRICING.get(entry.model_id)
+    if tier and prompt_tokens > tier.prompt_token_threshold:
+        prices = (tier.input, tier.output, tier.cache_read)
+    if speed == FAST_SPEED:
+        prices = tuple(p * FAST_MODE_MULTIPLIER for p in prices)
+    return prices
 
 
-def compute_costs(input_price, output_price, input_tokens, output_tokens,
-                   cache_5m, cache_1h, cache_read):
-    if input_price is None or output_price is None:
+def compute_costs(input_price, output_price, cache_read_price, input_tokens,
+                  output_tokens, cache_5m, cache_1h, cache_read):
+    if input_price is None or output_price is None or cache_read_price is None:
         return (None, None, None, None, None)
     input_cost = input_tokens * input_price / 1e6
     output_cost = output_tokens * output_price / 1e6
@@ -107,9 +177,57 @@ def compute_costs(input_price, output_price, input_tokens, output_tokens,
         cache_5m * input_price * CACHE_WRITE_5M_MULTIPLIER
         + cache_1h * input_price * CACHE_WRITE_1H_MULTIPLIER
     ) / 1e6
-    cache_read_cost = cache_read * input_price * CACHE_READ_MULTIPLIER / 1e6
+    cache_read_cost = cache_read * cache_read_price / 1e6
     total_cost = input_cost + output_cost + cache_write_cost + cache_read_cost
     return (input_cost, output_cost, cache_write_cost, cache_read_cost, total_cost)
+
+
+def price_row(model, event_date, speed, input_tokens, output_tokens,
+              cache_5m, cache_1h, cache_read, cache_creation=None):
+    """Prices and costs for one usage row:
+    (input_price, output_price, cache_read_price, input_cost, output_cost,
+     cache_write_cost, cache_read_cost, total_cost)."""
+    if cache_creation is None:
+        cache_creation = cache_5m + cache_1h
+    prompt_tokens = input_tokens + cache_creation + cache_read
+    prices = resolve_price(model, event_date, prompt_tokens, speed)
+    return prices + compute_costs(*prices, input_tokens, output_tokens,
+                                  cache_5m, cache_1h, cache_read)
+
+
+def reprice_all(conn):
+    """Recompute prices and costs on every usage_events row from its stored
+    token counts and the current PRICING_HISTORY. Returns rows updated."""
+    rows = conn.execute(
+        """SELECT message_id, model, date, speed, input_tokens, output_tokens,
+                  cache_creation_5m_tokens, cache_creation_1h_tokens,
+                  cache_read_input_tokens, cache_creation_input_tokens
+           FROM usage_events"""
+    ).fetchall()
+    updates = []
+    for (message_id, model, date, speed, inp, out, c5m, c1h, cread, ccreate) in rows:
+        updates.append(price_row(
+            model, date, speed, inp or 0, out or 0, c5m or 0, c1h or 0, cread or 0,
+            ccreate or 0,
+        ) + (message_id,))
+    conn.executemany(
+        """UPDATE usage_events SET input_price_per_mtok = ?, output_price_per_mtok = ?,
+               cache_read_price_per_mtok = ?, input_cost = ?, output_cost = ?,
+               cache_write_cost = ?, cache_read_cost = ?, total_cost = ?
+           WHERE message_id = ?""",
+        updates,
+    )
+    return len(updates)
+
+
+def unpriced_models(conn):
+    """{model: row count} for rows with tokens but no price."""
+    return dict(conn.execute(
+        """SELECT COALESCE(model, '(none)'), count(*) FROM usage_events
+           WHERE total_cost IS NULL AND COALESCE(model, '') != ?
+           GROUP BY 1 ORDER BY 2 DESC""",
+        (SYNTHETIC_MODEL,),
+    ).fetchall())
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -138,6 +256,10 @@ CREATE TABLE IF NOT EXISTS usage_events (
     thinking_tokens INTEGER DEFAULT 0,
     input_price_per_mtok REAL,
     output_price_per_mtok REAL,
+    cache_read_price_per_mtok REAL,
+    -- usage.speed: 'standard' or 'fast' (fast mode bills 2x). NULL on rows
+    -- ingested before schema v5, which were all standard.
+    speed TEXT,
     input_cost REAL,
     output_cost REAL,
     cache_write_cost REAL,
@@ -277,12 +399,26 @@ def _migrate_to_4(conn):
         conn.execute(f"UPDATE {table} SET account = ? WHERE account IS NULL", (DEFAULT_ACCOUNT,))
 
 
+def _migrate_to_5(conn):
+    """Per-model cache-read rates and fast-mode pricing: add the columns, then
+    reprice every row with the corrected PRICING_HISTORY. Earlier rows priced
+    Opus 5.5 as Opus 5, charged 0.1x input for every cache read, and left
+    Opus 4.8 / Haiku 5.5 unpriced. No re-read needed: tokens are stored."""
+    _add_columns(conn, "usage_events", {
+        "cache_read_price_per_mtok": "REAL",
+        "speed": "TEXT",
+    })
+    count = reprice_all(conn)
+    log(f"repriced {count} usage rows")
+
+
 # version number -> function that upgrades a DB from (version-1) to (version).
 MIGRATIONS = {
     1: _migrate_to_1,
     2: _migrate_to_2,
     3: _migrate_to_3,
     4: _migrate_to_4,
+    5: _migrate_to_5,
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 
@@ -514,7 +650,7 @@ def compute_tool_costs(conn):
     A call isn't billed on its own. Its result becomes new input on the next
     turn in the same context (a cache write at that turn's rate: 2x input for
     the 1h cache, 1.25x for 5m, 1x if uncached), and is then re-read from
-    cache (0.1x input) on every later turn until a compaction replaces the
+    cache (at that turn's cache-read rate) on every later turn until a compaction replaces the
     context. The call's input was generated as output on the issuing turn.
     All token counts are the chars/CHARS_PER_TOKEN estimates. Recomputed in
     full each run (cheap) because re-read cost keeps growing while a session
@@ -532,9 +668,10 @@ def compute_tool_costs(conn):
     # each falls in and the suffix sum of re-read rates within its segment.
     contexts = {}
     output_price = {}
-    for (session_id, agent_id, ts, message_id, in_price, out_price, c1h, c5m) in conn.execute(
+    for (session_id, agent_id, ts, message_id, in_price, out_price, read_price,
+         c1h, c5m) in conn.execute(
         """SELECT session_id, COALESCE(agent_id, ''), timestamp, message_id,
-                  input_price_per_mtok, output_price_per_mtok,
+                  input_price_per_mtok, output_price_per_mtok, cache_read_price_per_mtok,
                   cache_creation_1h_tokens, cache_creation_5m_tokens
            FROM usage_events ORDER BY timestamp"""
     ):
@@ -543,7 +680,8 @@ def compute_tool_costs(conn):
         ctx["ts"].append(ts)
         write_mult = (CACHE_WRITE_1H_MULTIPLIER if c1h else
                       CACHE_WRITE_5M_MULTIPLIER if c5m else 1.0)
-        ctx["turns"].append([in_price, write_mult, 0, 0.0, 0])  # price, mult, seg, suffix, count
+        # price, mult, seg, suffix, count, cache-read price
+        ctx["turns"].append([in_price, write_mult, 0, 0.0, 0, read_price])
     for key, ctx in contexts.items():
         ctx_resets = resets.get(key, [])
         turns = ctx["turns"]
@@ -553,8 +691,8 @@ def compute_tool_costs(conn):
         for turn in reversed(turns):
             if turn[2] != seg:
                 suffix, count, seg = 0.0, 0, turn[2]
-            if turn[0] is not None:
-                suffix += turn[0] * CACHE_READ_MULTIPLIER
+            if turn[5] is not None:
+                suffix += turn[5]
                 count += 1
             turn[3], turn[4] = suffix, count
 
@@ -676,13 +814,14 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
             input_tokens = usage.get("input_tokens", 0)
             output_tokens = usage.get("output_tokens", 0)
             cache_read = usage.get("cache_read_input_tokens", 0)
+            cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
             model = message.get("model")
+            speed = usage.get("speed")
 
-            input_price, output_price = resolve_price(model, local_date)
-            (input_cost, output_cost, cache_write_cost, cache_read_cost,
-             total_cost) = compute_costs(
-                input_price, output_price, input_tokens, output_tokens,
-                cache_5m, cache_1h, cache_read,
+            (input_price, output_price, cache_read_price, input_cost, output_cost,
+             cache_write_cost, cache_read_cost, total_cost) = price_row(
+                model, local_date, speed, input_tokens, output_tokens,
+                cache_5m, cache_1h, cache_read, cache_creation_tokens,
             )
 
             agent_id = obj.get("agentId") if is_subagent else None
@@ -695,9 +834,10 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
                     input_tokens, output_tokens, cache_read_input_tokens,
                     cache_creation_input_tokens, cache_creation_5m_tokens,
                     cache_creation_1h_tokens, thinking_tokens,
-                    input_price_per_mtok, output_price_per_mtok,
-                    input_cost, output_cost, cache_write_cost, cache_read_cost, total_cost)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    input_price_per_mtok, output_price_per_mtok, cache_read_price_per_mtok,
+                    speed, input_cost, output_cost, cache_write_cost, cache_read_cost,
+                    total_cost)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     message_id,
                     obj.get("sessionId"),
@@ -715,12 +855,14 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
                     input_tokens,
                     output_tokens,
                     cache_read,
-                    usage.get("cache_creation_input_tokens", 0),
+                    cache_creation_tokens,
                     cache_5m,
                     cache_1h,
                     thinking_tokens,
                     input_price,
                     output_price,
+                    cache_read_price,
+                    speed,
                     input_cost,
                     output_cost,
                     cache_write_cost,
@@ -862,7 +1004,27 @@ def parse_args(argv):
         help="Scheduled mode: exit without doing anything unless N minutes "
              "have passed since the last run. launchd polls with this.",
     )
+    parser.add_argument(
+        "--reprice", action="store_true",
+        help="Recompute every stored row's cost from its token counts and the "
+             "current PRICING_HISTORY (after correcting a price), then exit.",
+    )
     return parser.parse_args(argv)
+
+
+def warn_unpriced(conn):
+    missing = unpriced_models(conn)
+    if missing:
+        listed = ", ".join(f"{model} ({count} rows)" for model, count in missing.items())
+        log(f"warning: no price for {listed}; add them to PRICING_HISTORY and run --reprice")
+
+
+def reprice(conn):
+    count = reprice_all(conn)
+    compute_tool_costs(conn)
+    conn.commit()
+    log(f"repriced {count} usage rows")
+    warn_unpriced(conn)
 
 
 def ingest_is_due(every_minutes):
@@ -885,6 +1047,12 @@ def main(argv=None):
     if args.every_minutes is not None and not ingest_is_due(args.every_minutes):
         return
     lock_fd = acquire_lock()
+    if args.reprice:
+        conn = sqlite3.connect(DB_PATH)
+        init_db(conn)
+        reprice(conn)
+        conn.close()
+        return
     # Stamped at start (not completion) so a run that keeps failing retries
     # on the normal cadence rather than on every poll.
     write_schedule(last_run=time.time())
@@ -922,6 +1090,7 @@ def main(argv=None):
     write_progress(0.82, "Resolving pull requests\u2026")
     enrich_prs(conn, progress=write_progress)
     conn.commit()
+    warn_unpriced(conn)
     conn.close()
 
     write_progress(1.0, "Finalizing\u2026", done=True)
