@@ -65,6 +65,37 @@ The installer tracks the exact set of shipped files (a manifest) and prunes any
 left behind by a previous version that renamed or removed a file, so the install
 dir never accumulates stale code.
 
+## Development
+
+`claude-usage` always runs the installed copy, and `--update` replaces it with
+the latest upstream code. To run your checkout (any branch) instead, use the
+Makefile:
+
+```bash
+make info            # venv, data dir and schema versions the targets use
+make dev             # stop the installed dashboard, run this checkout's on :8501
+make dev-side        # run this checkout's on :8502, next to the installed one
+make dev-snapshot    # copy the live DB, migrate the copy, run the dashboard on :8502
+make install         # make this checkout the installed app (no git pull)
+make help            # all targets
+```
+
+- **Venv:** the dev targets use the checkout's own `.venv`, not the installed
+  app's `~/.local/share/claude-usage/venv`, so a branch's dependency changes
+  never reach the installed dashboard. `make venv` creates or syncs it from
+  `requirements.txt`. To add or remove a dependency, edit `requirements.txt`
+  and run `make venv-clean venv`. `make info` prints the venv path and any venv
+  active in your shell.
+- **Data:** the dev targets read the database the scheduled ingest writes to:
+  `CLAUDE_USAGE_DATA_DIR` if set, else the value in the launchd job.
+- **Schema changes:** the dashboard doesn't migrate the database, so `make dev`
+  refuses to start when the branch's schema is ahead of the live database. Use
+  `make dev-snapshot` (or `make ingest-snapshot`): it copies the live database
+  to `.dev-data/` and runs the branch's ingest and migrations on the copy. The
+  installed ingest stops working on a database migrated past its version, so
+  only migrate the live database by installing the branch with `make install`.
+- Run `claude-usage` afterwards to go back to the installed dashboard.
+
 ### Database schema versioning
 
 `usage.db` carries a schema version in SQLite's `PRAGMA user_version`. On every

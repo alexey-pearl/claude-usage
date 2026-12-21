@@ -13,3 +13,6 @@ ingest.schedule.json
 
 # Logs
 *.log
+
+# Dev snapshot of the live database (make snapshot)
+.dev-data/
