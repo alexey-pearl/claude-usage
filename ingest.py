@@ -82,6 +82,13 @@ PR_CACHE_TTL_SECONDS = 24 * 3600
 # keep the old one, so rows from before the change keep the rate billed then.
 # To correct a wrong entry, edit it and run `ingest.py --reprice`, which
 # recomputes every stored row from its token counts.
+#
+# LIMITATION: no price history before 2026-12-21 was recorded. Every entry
+# below starts at NO_EARLIER_PRICE_KNOWN, so today's rate is applied to all
+# past turns. If Anthropic changed a model's price before that date, older
+# rows are costed at the new rate, and --reprice keeps doing so. Costs are
+# only as historically accurate as the entries appended from now on.
+NO_EARLIER_PRICE_KNOWN = "2000-01-01"
 
 
 class ModelPrice(NamedTuple):
@@ -100,24 +107,24 @@ class LongPromptTier(NamedTuple):
 
 
 PRICING_HISTORY = (
-    ModelPrice("claude-fable-5-2", "2000-01-01", 8.00, 40.00, 0.20),
-    ModelPrice("claude-mythos-5-2", "2000-01-01", 8.00, 40.00, 0.20),
-    ModelPrice("claude-fable-5-1", "2000-01-01", 10.00, 50.00, 0.25),
-    ModelPrice("claude-mythos-5-1", "2000-01-01", 10.00, 50.00, 0.25),
-    ModelPrice("claude-fable-5", "2000-01-01", 10.00, 50.00, 1.00),
-    ModelPrice("claude-mythos-5", "2000-01-01", 10.00, 50.00, 1.00),
-    ModelPrice("claude-opus-5-5", "2000-01-01", 4.00, 20.00, 0.20),
-    ModelPrice("claude-opus-5", "2000-01-01", 5.00, 25.00, 0.50),
-    ModelPrice("claude-opus-4-8", "2000-01-01", 5.00, 25.00, 0.50),
-    ModelPrice("claude-opus-4-7", "2000-01-01", 5.00, 25.00, 0.50),
-    ModelPrice("claude-opus-4-6", "2000-01-01", 5.00, 25.00, 0.50),
-    ModelPrice("claude-opus-4-5", "2000-01-01", 5.00, 25.00, 0.50),
-    ModelPrice("claude-sonnet-5-5", "2000-01-01", 2.00, 10.00, 0.10),
-    ModelPrice("claude-sonnet-5", "2000-01-01", 2.00, 10.00, 0.20),
-    ModelPrice("claude-sonnet-4-6", "2000-01-01", 3.00, 15.00, 0.30),
-    ModelPrice("claude-sonnet-4-5", "2000-01-01", 3.00, 15.00, 0.30),
-    ModelPrice("claude-haiku-5-5", "2000-01-01", 0.10, 0.50, 0.01),
-    ModelPrice("claude-haiku-4-5", "2000-01-01", 1.00, 5.00, 0.10),
+    ModelPrice("claude-fable-5-2", NO_EARLIER_PRICE_KNOWN, 8.00, 40.00, 0.20),
+    ModelPrice("claude-mythos-5-2", NO_EARLIER_PRICE_KNOWN, 8.00, 40.00, 0.20),
+    ModelPrice("claude-fable-5-1", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 0.25),
+    ModelPrice("claude-mythos-5-1", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 0.25),
+    ModelPrice("claude-fable-5", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 1.00),
+    ModelPrice("claude-mythos-5", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 1.00),
+    ModelPrice("claude-opus-5-5", NO_EARLIER_PRICE_KNOWN, 4.00, 20.00, 0.20),
+    ModelPrice("claude-opus-5", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-8", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-7", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-6", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-opus-4-5", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-sonnet-5-5", NO_EARLIER_PRICE_KNOWN, 2.00, 10.00, 0.10),
+    ModelPrice("claude-sonnet-5", NO_EARLIER_PRICE_KNOWN, 2.00, 10.00, 0.20),
+    ModelPrice("claude-sonnet-4-6", NO_EARLIER_PRICE_KNOWN, 3.00, 15.00, 0.30),
+    ModelPrice("claude-sonnet-4-5", NO_EARLIER_PRICE_KNOWN, 3.00, 15.00, 0.30),
+    ModelPrice("claude-haiku-5-5", NO_EARLIER_PRICE_KNOWN, 0.10, 0.50, 0.01),
+    ModelPrice("claude-haiku-4-5", NO_EARLIER_PRICE_KNOWN, 1.00, 5.00, 0.10),
 )
 # A request whose prompt (input + cache writes + cache reads) is over the
 # threshold pays these rates for the whole request instead.
@@ -130,6 +137,9 @@ CACHE_WRITE_1H_MULTIPLIER = 2.0
 # that offers it, and cache multipliers apply on top of the fast input rate.
 FAST_SPEED = "fast"
 FAST_MODE_MULTIPLIER = 2.0
+# Data residency (usage.inference_geo): requests pinned to US-only inference
+# bill 1.1x on every token type. "global" (and anything else) is list price.
+DATA_RESIDENCY_MULTIPLIERS = {"us": 1.1}
 # Pseudo-model Claude Code writes for locally generated messages (errors,
 # interruptions); always zero tokens, so it's never a missing price.
 SYNTHETIC_MODEL = "<synthetic>"
@@ -145,10 +155,11 @@ def _model_matches(model, model_id):
     return len(suffix) == 9 and suffix[0] == "-" and suffix[1:].isdigit()
 
 
-def resolve_price(model, event_date, prompt_tokens=0, speed=None):
+def resolve_price(model, event_date, prompt_tokens=0, speed=None, inference_geo=None):
     """(input, output, cache_read) $/MTok for one request, or (None,)*3 if the
     model isn't in PRICING_HISTORY. Uses the latest entry whose effective_from
-    is on or before event_date, then the long-prompt tier and fast mode."""
+    is on or before event_date, then the long-prompt tier, fast mode and the
+    data-residency multiplier."""
     if not model:
         return (None, None, None)
     matches = [
@@ -164,6 +175,9 @@ def resolve_price(model, event_date, prompt_tokens=0, speed=None):
         prices = (tier.input, tier.output, tier.cache_read)
     if speed == FAST_SPEED:
         prices = tuple(p * FAST_MODE_MULTIPLIER for p in prices)
+    geo_multiplier = DATA_RESIDENCY_MULTIPLIERS.get(inference_geo)
+    if geo_multiplier:
+        prices = tuple(p * geo_multiplier for p in prices)
     return prices
 
 
@@ -182,7 +196,7 @@ def compute_costs(input_price, output_price, cache_read_price, input_tokens,
     return (input_cost, output_cost, cache_write_cost, cache_read_cost, total_cost)
 
 
-def price_row(model, event_date, speed, input_tokens, output_tokens,
+def price_row(model, event_date, speed, inference_geo, input_tokens, output_tokens,
               cache_5m, cache_1h, cache_read, cache_creation=None):
     """Prices and costs for one usage row:
     (input_price, output_price, cache_read_price, input_cost, output_cost,
@@ -190,7 +204,7 @@ def price_row(model, event_date, speed, input_tokens, output_tokens,
     if cache_creation is None:
         cache_creation = cache_5m + cache_1h
     prompt_tokens = input_tokens + cache_creation + cache_read
-    prices = resolve_price(model, event_date, prompt_tokens, speed)
+    prices = resolve_price(model, event_date, prompt_tokens, speed, inference_geo)
     return prices + compute_costs(*prices, input_tokens, output_tokens,
                                   cache_5m, cache_1h, cache_read)
 
@@ -199,15 +213,15 @@ def reprice_all(conn):
     """Recompute prices and costs on every usage_events row from its stored
     token counts and the current PRICING_HISTORY. Returns rows updated."""
     rows = conn.execute(
-        """SELECT message_id, model, date, speed, input_tokens, output_tokens,
+        """SELECT message_id, model, date, speed, inference_geo, input_tokens, output_tokens,
                   cache_creation_5m_tokens, cache_creation_1h_tokens,
                   cache_read_input_tokens, cache_creation_input_tokens
            FROM usage_events"""
     ).fetchall()
     updates = []
-    for (message_id, model, date, speed, inp, out, c5m, c1h, cread, ccreate) in rows:
+    for (message_id, model, date, speed, geo, inp, out, c5m, c1h, cread, ccreate) in rows:
         updates.append(price_row(
-            model, date, speed, inp or 0, out or 0, c5m or 0, c1h or 0, cread or 0,
+            model, date, speed, geo, inp or 0, out or 0, c5m or 0, c1h or 0, cread or 0,
             ccreate or 0,
         ) + (message_id,))
     conn.executemany(
@@ -260,6 +274,9 @@ CREATE TABLE IF NOT EXISTS usage_events (
     -- usage.speed: 'standard' or 'fast' (fast mode bills 2x). NULL on rows
     -- ingested before schema v5, which were all standard.
     speed TEXT,
+    -- usage.inference_geo: 'us' (data residency, bills 1.1x) or 'global'.
+    -- NULL when the transcript didn't record it (priced at list price).
+    inference_geo TEXT,
     input_cost REAL,
     output_cost REAL,
     cache_write_cost REAL,
@@ -412,6 +429,33 @@ def _migrate_to_5(conn):
     log(f"repriced {count} usage rows")
 
 
+def _migrate_to_6(conn):
+    """Data-residency pricing: add inference_geo, fill it from the
+    transcripts still on disk (a direct scan, not a full re-ingest), then
+    reprice. Rows whose transcript is gone keep NULL and list price."""
+    _add_columns(conn, "usage_events", {"inference_geo": "TEXT"})
+    geo_by_message = {}
+    for _, config_dir in discover_accounts():
+        for path in session_files(config_dir) + subagent_files(config_dir):
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"inference_geo"' not in line:
+                        continue
+                    try:
+                        message = json.loads(line).get("message") or {}
+                    except json.JSONDecodeError:
+                        continue
+                    geo = (message.get("usage") or {}).get("inference_geo")
+                    if message.get("id") and geo:
+                        geo_by_message[message["id"]] = geo
+    conn.executemany(
+        "UPDATE usage_events SET inference_geo = ? WHERE message_id = ?",
+        [(geo, message_id) for message_id, geo in geo_by_message.items()],
+    )
+    count = reprice_all(conn)
+    log(f"set inference_geo on {len(geo_by_message)} messages; repriced {count} usage rows")
+
+
 # version number -> function that upgrades a DB from (version-1) to (version).
 MIGRATIONS = {
     1: _migrate_to_1,
@@ -419,6 +463,7 @@ MIGRATIONS = {
     3: _migrate_to_3,
     4: _migrate_to_4,
     5: _migrate_to_5,
+    6: _migrate_to_6,
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 
@@ -817,10 +862,11 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
             cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
             model = message.get("model")
             speed = usage.get("speed")
+            inference_geo = usage.get("inference_geo")
 
             (input_price, output_price, cache_read_price, input_cost, output_cost,
              cache_write_cost, cache_read_cost, total_cost) = price_row(
-                model, local_date, speed, input_tokens, output_tokens,
+                model, local_date, speed, inference_geo, input_tokens, output_tokens,
                 cache_5m, cache_1h, cache_read, cache_creation_tokens,
             )
 
@@ -835,9 +881,9 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
                     cache_creation_input_tokens, cache_creation_5m_tokens,
                     cache_creation_1h_tokens, thinking_tokens,
                     input_price_per_mtok, output_price_per_mtok, cache_read_price_per_mtok,
-                    speed, input_cost, output_cost, cache_write_cost, cache_read_cost,
-                    total_cost)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    speed, inference_geo, input_cost, output_cost, cache_write_cost,
+                    cache_read_cost, total_cost)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     message_id,
                     obj.get("sessionId"),
@@ -863,6 +909,7 @@ def ingest_file(conn, path, account, is_subagent=False, agent_type=None, agent_d
                     output_price,
                     cache_read_price,
                     speed,
+                    inference_geo,
                     input_cost,
                     output_cost,
                     cache_write_cost,
@@ -1007,7 +1054,9 @@ def parse_args(argv):
     parser.add_argument(
         "--reprice", action="store_true",
         help="Recompute every stored row's cost from its token counts and the "
-             "current PRICING_HISTORY (after correcting a price), then exit.",
+             "current PRICING_HISTORY (after correcting a price), then exit. "
+             "Only as accurate as the history: before 2026-12-21 every turn "
+             "gets today's rate.",
     )
     return parser.parse_args(argv)
 
