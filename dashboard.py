@@ -928,9 +928,20 @@ def tab_overview(df, model_color_map, top_models, calls=None, meta=None):
         )
         x_label = "Hour"
     else:
+        # Complete day x model grid over the selected range, as for hours
+        # above: a model used on one day only still gets an area (a spike),
+        # and days without usage drop to 0 instead of being bridged.
+        daily = folded.pivot_table(index="date", columns="model", values="total_cost",
+                                   aggfunc="sum", fill_value=0.0)
+        first_day, last_day = (
+            (meta["start"], meta["end"]) if meta is not None
+            else (daily.index.min(), daily.index.max())
+        )
+        days = pd.date_range(pd.Timestamp(first_day), pd.Timestamp(last_day), freq="D")
         series = (
-            folded.groupby(["date", "model"], as_index=False)["total_cost"].sum()
-            .rename(columns={"date": "bucket"})
+            daily.reindex(days, fill_value=0.0)
+            .rename_axis("bucket").reset_index()
+            .melt(id_vars="bucket", var_name="model", value_name="total_cost")
         )
         x_label = "Date"
     fig = px.area(
