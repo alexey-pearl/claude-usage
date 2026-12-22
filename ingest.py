@@ -64,12 +64,12 @@ PR_LOOKUP_LIMIT_PER_RUN = 50
 PR_CACHE_TTL_SECONDS = 24 * 3600
 
 # Claude API list prices, USD per million tokens, from
-# https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-21).
+# https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-22).
 #
 # Each entry gives input, output and cache-read rates. Cache reads are listed
 # per model because their ratio to input differs: 0.1x on most models, 0.05x
-# on Opus 5.5 / Sonnet 5.5, 0.025x on Fable and Mythos 5.1 / 5.2, and a flat
-# $1 on Fable / Mythos 5. Cache writes are the same ratio everywhere: 1.25x
+# on Opus and Sonnet 5.5 / 5.6, 0.025x on Fable and Mythos 5.1 / 5.2, and a
+# flat $1 on Fable / Mythos 5. Cache writes are the same ratio everywhere: 1.25x
 # input for the 5-minute TTL, 2x for 1 hour.
 #
 # A model_id matches the exact model name Claude Code records, or that name
@@ -113,12 +113,14 @@ PRICING_HISTORY = (
     ModelPrice("claude-mythos-5-1", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 0.25),
     ModelPrice("claude-fable-5", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 1.00),
     ModelPrice("claude-mythos-5", NO_EARLIER_PRICE_KNOWN, 10.00, 50.00, 1.00),
+    ModelPrice("claude-opus-5-6", NO_EARLIER_PRICE_KNOWN, 4.00, 20.00, 0.20),
     ModelPrice("claude-opus-5-5", NO_EARLIER_PRICE_KNOWN, 4.00, 20.00, 0.20),
     ModelPrice("claude-opus-5", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
     ModelPrice("claude-opus-4-8", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
     ModelPrice("claude-opus-4-7", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
     ModelPrice("claude-opus-4-6", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
     ModelPrice("claude-opus-4-5", NO_EARLIER_PRICE_KNOWN, 5.00, 25.00, 0.50),
+    ModelPrice("claude-sonnet-5-6", NO_EARLIER_PRICE_KNOWN, 2.00, 10.00, 0.10),
     ModelPrice("claude-sonnet-5-5", NO_EARLIER_PRICE_KNOWN, 2.00, 10.00, 0.10),
     ModelPrice("claude-sonnet-5", NO_EARLIER_PRICE_KNOWN, 2.00, 10.00, 0.20),
     ModelPrice("claude-sonnet-4-6", NO_EARLIER_PRICE_KNOWN, 3.00, 15.00, 0.30),
