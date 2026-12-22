@@ -74,6 +74,35 @@ A DB newer than the running code is detected and refused rather than corrupted.
 To evolve the schema: update `SCHEMA`, add a `_migrate_to_N()` function, register
 it in `MIGRATIONS`, and bump `SCHEMA_VERSION` (see the comments in `ingest.py`).
 
+### Pricing
+
+Costs are estimates at Claude API list prices, computed per turn from the token
+counts in the transcripts. The rates live in `PRICING_HISTORY` in `ingest.py`:
+input, output and cache-read rates per model, with the date each took effect.
+Cache writes are 1.25x input (5-minute TTL) or 2x (1 hour). Haiku 5.5's
+higher rate for prompts over 100K tokens, fast mode (2x) and US data residency
+(`inference_geo = us`, 1.1x on every token type) are applied per turn.
+
+A model missing from the table is stored without a cost. Ingest logs a warning
+naming it, and the dashboard shows how many turns its total leaves out. After
+adding or correcting a price, run `ingest.py --reprice` to recompute every
+stored row; no transcripts are re-read. Schema v5 did this once, to fix rows
+that priced Opus 5.5 as Opus 5 and charged every cache read at 0.1x input.
+Schema v6 filled `inference_geo` from the transcripts still on disk and
+repriced again.
+
+Price history only starts on 2026-12-21. Every current entry applies to all
+earlier turns as well, so if Anthropic changed a price before that date, older
+turns are costed at today's rate, and `--reprice` keeps it that way. Treat
+historical totals as estimates at current prices.
+
+The totals won't match the Claude Console exactly. The Console covers
+everything billed to the API key, counts days in UTC, and applies any
+discounts. It also bills requests Claude Code makes that never reach the
+transcript, such as compaction summaries, session titles and small Haiku helper
+calls. Compared with a Console export for 2026-11-22 to 2026-12-21, the
+dashboard came out about 4% lower for that reason.
+
 ## The "Tools" tab
 
 Transcripts don't bill tool calls separately -- a tool's result is paid for as

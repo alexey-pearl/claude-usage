@@ -29,7 +29,10 @@ Table usage_events (one row per Claude Code assistant turn):
   cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
   cache_creation_5m_tokens INTEGER, cache_creation_1h_tokens INTEGER,
   thinking_tokens INTEGER,
-  input_price_per_mtok REAL, output_price_per_mtok REAL,
+  input_price_per_mtok REAL, output_price_per_mtok REAL, cache_read_price_per_mtok REAL
+    (USD per million tokens as billed for that turn; NULL when the model has no price),
+  speed TEXT ('standard' or 'fast'; NULL on older rows, which were standard),
+  inference_geo TEXT ('us' = data residency, billed 1.1x; 'global'; NULL if not recorded),
   input_cost REAL, output_cost REAL, cache_write_cost REAL, cache_read_cost REAL,
   total_cost REAL (sum of the four cost columns; the number to use for "cost" questions),
   attribution_mcp_server TEXT, attribution_mcp_tool TEXT (nullable; set when Claude Code
