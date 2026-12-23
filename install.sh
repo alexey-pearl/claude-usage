@@ -6,7 +6,7 @@ set -euo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${CLAUDE_USAGE_INSTALL_DIR:-$HOME/.local/share/claude-usage}"
 INSTALL_DIR="${INSTALL_DIR/#\~/$HOME}"
-# Must match ingest.py / dashboard.py's resolver.
+# Must match ingest.py / constants.py's resolver.
 LEGACY_DIR="$HOME/.claude-usage"
 if [ -n "${CLAUDE_USAGE_DATA_DIR:-}" ]; then
     DATA_DIR="${CLAUDE_USAGE_DATA_DIR/#\~/$HOME}"
@@ -47,6 +47,7 @@ echo
 # version can be pruned below.
 MANIFEST=(
     dashboard.py
+    constants.py
     ingest.py
     ask_mcp_server.py
     run_dashboard.sh

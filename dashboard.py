@@ -15,75 +15,49 @@ import streamlit as st
 from anthropic import Anthropic, beta_tool
 
 from ask_mcp_server import USAGE_EVENTS_SCHEMA, run_sql_query
-
-def _data_dir():
-    """Resolve the usage.db location. Mirrors ingest.py's resolver."""
-    env = os.environ.get("CLAUDE_USAGE_DATA_DIR")
-    if env:
-        return os.path.expanduser(env)
-    legacy = os.path.expanduser("~/.claude-usage")
-    xdg = os.path.expanduser("~/.local/state/claude-usage")
-    if os.path.exists(os.path.join(legacy, "usage.db")) and not os.path.exists(
-        os.path.join(xdg, "usage.db")
-    ):
-        return legacy
-    return xdg
-
-
-DB_PATH = os.path.join(_data_dir(), "usage.db")
-LOCK_PATH = os.path.join(_data_dir(), "ingest.lock")
-PROGRESS_PATH = os.path.join(_data_dir(), "ingest.progress")
-SCHEDULE_PATH = os.path.join(_data_dir(), "ingest.schedule.json")
-INGEST_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest.py")
-
-_LIGHT = dict(
-    surface="#ffffff",
-    page="#ffffff",
-    ink_primary="#08051f",
-    ink_secondary="#5b5470",
-    muted="#8b85a8",
-    gridline="#e6e3f7",
-    border="rgba(11,6,32,0.10)",
-    categorical=["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948"],
+from constants import (
+    ACCENT,
+    ACCENT_DEEP,
+    ACCENT_GRADIENT,
+    ACCENT_INK,
+    ACCENT_MAGENTA,
+    ASK_CLI_TOOL,
+    ASK_MCP_SERVER,
+    ASK_MODEL,
+    ASK_TIMEOUT_SECONDS,
+    ATTRIBUTION_COLUMNS,
+    CHARS_PER_TOKEN_EST,
+    CLI_AUTH_HINT,
+    DARK_THEME,
+    DB_PATH,
+    DEFAULT_ACCOUNT,
+    DEFAULT_CUSTOM_DAYS,
+    FILTER_PARAMS,
+    FILTER_PREFS_KEY,
+    FILTER_WIDGET_KEYS,
+    INGEST_MESSAGES,
+    INGEST_SCRIPT,
+    LAVENDER_MIST,
+    LAVENDER_PALE,
+    LAVENDER_TINT,
+    LIGHT_THEME,
+    LOCK_PATH,
+    MULTI_FILTER_PARAMS,
+    PRESET_DAYS,
+    PROGRESS_PATH,
+    SCHEDULE_PATH,
+    SEQUENTIAL_RAMP,
+    SEVERITY_ICON,
+    SYNTHETIC_MODEL,
+    SYNTH_CYAN,
+    SYNTH_CYAN_GLOW,
+    SYNTH_PINK,
+    SYNTH_PINK_GLOW,
+    SYNTH_YELLOW,
+    SYNTH_YELLOW_GLOW,
+    TOOL_COST_COLUMNS,
+    RangePreset,
 )
-
-# UI accent (buttons, focus rings, hero gradient) -- separate from the
-# colorblind-validated categorical palette used for chart series.
-ACCENT = "#6f5cff"
-ACCENT_DEEP = "#4736c9"
-ACCENT_INK = "#160a70"
-ACCENT_MAGENTA = "#d14fff"
-LAVENDER_PALE = "#f3f2ff"
-LAVENDER_MIST = "#f5f3ff"
-LAVENDER_TINT = "#d6d4ff"
-ACCENT_GRADIENT = f"linear-gradient(90deg, {ACCENT}, {ACCENT_DEEP}, {ACCENT_INK})"
-
-# Delta-chip colors: WCAG-legible foreground for text/border, plus a
-# separate full-saturation variant used only for the soft outer glow.
-SYNTH_PINK = "#e6009c"
-SYNTH_PINK_GLOW = "#ff2ec4"
-SYNTH_CYAN = "#0089b3"
-SYNTH_CYAN_GLOW = "#00e5ff"
-SYNTH_YELLOW = "#a67c00"
-SYNTH_YELLOW_GLOW = "#f9f871"
-_DARK = dict(
-    surface="#1a1a19",
-    page="#0d0d0d",
-    ink_primary="#ffffff",
-    ink_secondary="#c3c2b7",
-    muted="#898781",
-    gridline="#2c2c2a",
-    border="rgba(255,255,255,0.10)",
-    categorical=["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9", "#e66767"],
-)
-# Sequential ramp for magnitude encodings (heatmap shading); never used as
-# a categorical/identity color.
-SEQUENTIAL_RAMP = ["#cde2fb", "#9ec5f4", "#5598e7", "#2a78d6", "#184f95"]
-
-STATUS_GOOD = "#0ca30c"
-STATUS_WARNING = "#fab219"
-STATUS_SERIOUS = "#ec835a"
-STATUS_CRITICAL = "#d03b3b"
 
 st.set_page_config(
     page_title="Claude Code Usage",
@@ -113,7 +87,7 @@ def apply_theme():
     global INK_PRIMARY, INK_SECONDARY, MUTED, GRIDLINE, SURFACE, PAGE, BORDER
     global PLOTLY_LAYOUT
 
-    tokens = _DARK if resolve_theme_type() == "dark" else _LIGHT
+    tokens = DARK_THEME if resolve_theme_type() == "dark" else LIGHT_THEME
     BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET, RED = tokens["categorical"]
     CATEGORICAL = tokens["categorical"]
     INK_PRIMARY = tokens["ink_primary"]
@@ -206,15 +180,6 @@ def load_data(db_mtime):
     return df
 
 
-# Mirrors ingest.DEFAULT_ACCOUNT (the ~/.claude config dir).
-DEFAULT_ACCOUNT = "default"
-# Mirrors ingest.SYNTHETIC_MODEL.
-SYNTHETIC_MODEL = "<synthetic>"
-ATTRIBUTION_COLUMNS = ("attribution_mcp_server", "attribution_mcp_tool", "attribution_skill")
-# Mirrors ingest.CHARS_PER_TOKEN, which computes tool_calls.result_tokens_est.
-CHARS_PER_TOKEN_EST = 4
-
-
 @st.cache_data(ttl=60)
 def load_tool_calls(db_mtime):
     """All tool_calls rows, or an empty frame if the table doesn't exist yet
@@ -257,9 +222,6 @@ def load_tool_calls(db_mtime):
     return df
 
 
-TOOL_COST_COLUMNS = ("est_input_cost", "est_write_cost", "est_reread_cost", "est_cost", "rereads")
-
-
 def get_db_mtime():
     try:
         return os.path.getmtime(DB_PATH)
@@ -268,9 +230,8 @@ def get_db_mtime():
 
 
 def fold_top_n(df, col, n=None, top_values=None, other_label="Other"):
-    """Collapse every value outside the top N into `other_label`. Pass
-    `top_values` computed from the full unfiltered dataset to keep
-    membership (and thus color assignment) stable across filter changes."""
+    """Collapse every value outside the top N (or outside `top_values`, if
+    given) into `other_label`."""
     if top_values is None:
         top_values = df.groupby(col)["total_cost"].sum().sort_values(ascending=False).head(n).index
     out = df.copy()
@@ -278,12 +239,20 @@ def fold_top_n(df, col, n=None, top_values=None, other_label="Other"):
     return out
 
 
-def build_model_color_map(df_all, n=3, other_label="Other"):
-    """One color per model, assigned from the full dataset's cost ranking so
-    a filtered view never reassigns colors."""
+def build_model_color_map(df_all, df, n=5, other_label="Other"):
+    """The top models by cost in the filtered `df`, and a color for each.
+
+    Colors follow the full dataset's cost ranking, so a filter change doesn't
+    reassign them. Only when two shown models share a palette slot (more
+    models than colors) does the lower-ranked one take the next free color."""
     ranked = df_all.groupby("model")["total_cost"].sum().sort_values(ascending=False)
-    top_models = list(ranked.head(n).index)
-    color_map = {model: CATEGORICAL[i] for i, model in enumerate(top_models)}
+    in_range = df.groupby("model")["total_cost"].sum().sort_values(ascending=False)
+    top_models = list(in_range[in_range > 0].head(n).index)
+    color_map = {}
+    for rank, model in enumerate(ranked.index):
+        if model in top_models:
+            slots = (CATEGORICAL[(rank + k) % len(CATEGORICAL)] for k in range(len(CATEGORICAL)))
+            color_map[model] = next(c for c in slots if c not in color_map.values())
     color_map[other_label] = MUTED
     return top_models, color_map
 
@@ -598,12 +567,6 @@ def inject_css():
     )
 
 
-RANGE_OPTIONS = ["Today", "7d", "30d", "90d", "All", "Custom"]
-FILTER_PARAMS = ("range", "account", "repo", "model", "from", "to")
-FILTER_WIDGET_KEYS = ("f_range", "f_accounts", "f_repos", "f_models", "f_custom")
-MULTI_FILTER_PARAMS = ("account", "repo", "model")
-FILTER_PREFS_KEY = "filter-prefs"
-
 # Headless bridge between the URL-held filter state and localStorage, so a
 # bare URL (e.g. from `claude-usage`) resumes the last selection. On the first
 # render of a page load with no filters in the URL, it hands the saved query
@@ -649,6 +612,32 @@ def _parse_iso_date(value):
         return None
 
 
+def _parse_range(value: str | None) -> RangePreset | None:
+    try:
+        return RangePreset(value) if value else None
+    except ValueError:
+        return None
+
+
+def _selected_range() -> RangePreset | None:
+    """Typed read of the range widget's state (session_state is untyped). None
+    means no option is selected; anything outside RangePreset raises."""
+    value = st.session_state.f_range
+    return None if value is None else RangePreset(value)
+
+
+def _carry_range_into_custom():
+    """On switching to "Custom", start from the range that was on screen. After
+    "All" there is none, so _seed_filter_state picks the default."""
+    if _selected_range() != RangePreset.CUSTOM:
+        return
+    previous = st.session_state.get("_bounded_range")
+    if previous:
+        st.session_state.f_custom = previous
+    else:
+        st.session_state.pop("f_custom", None)
+
+
 def _seed_filter_state(account_options, repo_options, model_options, min_date, max_date):
     """Initialise filter widget state from the URL, once per session (or after
     a restore). Values are validated so a stale/hand-edited URL can't feed a
@@ -658,8 +647,7 @@ def _seed_filter_state(account_options, repo_options, model_options, min_date, m
         st.session_state["_url_had_filters"] = any(k in qp for k in FILTER_PARAMS)
 
     if "f_range" not in st.session_state:
-        preset = qp.get("range")
-        st.session_state.f_range = preset if preset in RANGE_OPTIONS else "All"
+        st.session_state.f_range = _parse_range(qp.get("range")) or RangePreset.ALL
     if "f_accounts" not in st.session_state:
         st.session_state.f_accounts = [a for a in qp.get_all("account") if a in account_options]
     if "f_repos" not in st.session_state:
@@ -667,14 +655,14 @@ def _seed_filter_state(account_options, repo_options, model_options, min_date, m
     if "f_models" not in st.session_state:
         st.session_state.f_models = [m for m in qp.get_all("model") if m in model_options]
     if "f_custom" not in st.session_state:
-        start = _parse_iso_date(qp.get("from")) or min_date
         end = _parse_iso_date(qp.get("to")) or max_date
+        start = _parse_iso_date(qp.get("from")) or end - dt.timedelta(days=DEFAULT_CUSTOM_DAYS)
         start = min(max(start, min_date), max_date)
         end = min(max(end, start), max_date)
         st.session_state.f_custom = (start, end)
 
 
-def _persist_filters(preset, accounts, repos, models, custom_range):
+def _persist_filters(preset: RangePreset | None, accounts, repos, models, custom_range):
     """Mirror the current selection into the URL and localStorage."""
     params = {}
     if preset:
@@ -685,7 +673,7 @@ def _persist_filters(preset, accounts, repos, models, custom_range):
         params["repo"] = repos
     if models:
         params["model"] = models
-    if preset == "Custom" and isinstance(custom_range, tuple) and len(custom_range) == 2:
+    if preset == RangePreset.CUSTOM and isinstance(custom_range, tuple) and len(custom_range) == 2:
         params["from"], params["to"] = (d.isoformat() for d in custom_range)
 
     # Only touch our own keys so unrelated params survive.
@@ -713,7 +701,10 @@ def filter_bar(df):
     account_options = sorted(df["account"].dropna().unique())
     repo_options = sorted(df["repo"].dropna().unique())
     model_options = sorted(df["model"].dropna().unique())
-    _seed_filter_state(account_options, repo_options, model_options, min_date, max_date)
+    # The picker reaches today even before today has any usage, so "Today" can
+    # carry over into "Custom".
+    picker_max = max(max_date, dt.date.today())
+    _seed_filter_state(account_options, repo_options, model_options, min_date, picker_max)
     # The account picker only appears once there's more than one account.
     multi_account = len(account_options) > 1
 
@@ -725,8 +716,9 @@ def filter_bar(df):
     c_preset, c_repo, c_model = cols[0], cols[-2], cols[-1]
     with c_preset:
         preset = st.segmented_control(
-            "Date range", RANGE_OPTIONS,
+            "Date range", list(RangePreset),
             key="f_range", label_visibility="collapsed",
+            on_change=_carry_range_into_custom,
         )
 
     accounts = []
@@ -749,31 +741,33 @@ def filter_bar(df):
         )
 
     custom_range = None
-    if preset == "Custom":
+    if preset == RangePreset.CUSTOM:
         c_custom = filter_row.columns(widths)[0]
         with c_custom:
             # Fixed width instead of the column-filling default, sized to
             # hold just the date-range content.
             custom_range = st.date_input(
                 "Custom range", key="f_custom",
-                min_value=min_date, max_value=max_date,
+                min_value=min_date, max_value=picker_max,
                 label_visibility="collapsed", width=300,
             )
 
     _persist_filters(preset, accounts, repos, models, custom_range)
 
-    preset_days = {"7d": 7, "30d": 30, "90d": 90}
-    if preset == "Today":
+    if preset == RangePreset.TODAY:
         # Actual calendar day (dates are stored in local time), not the
         # latest day with data, so an idle day shows as empty.
         start = end = dt.date.today()
-    elif preset in preset_days:
-        start = max_date - pd.Timedelta(days=preset_days[preset])
+    elif preset is not None and preset in PRESET_DAYS:
+        start = max_date - dt.timedelta(days=PRESET_DAYS[preset])
         end = max_date
-    elif preset == "Custom" and isinstance(custom_range, tuple) and len(custom_range) == 2:
+    elif preset == RangePreset.CUSTOM and isinstance(custom_range, tuple) and len(custom_range) == 2:
         start, end = custom_range
     else:
         start, end = min_date, max_date
+    st.session_state["_bounded_range"] = (
+        (max(start, min_date), end) if preset == RangePreset.TODAY or preset in PRESET_DAYS else None
+    )
 
     out = df[(df["date"].dt.date >= start) & (df["date"].dt.date <= end)]
     if accounts:
@@ -1132,7 +1126,7 @@ def tab_explore(df):
 
     # Paginate by week so the table only ever shows a single week at a time.
     week_starts = (
-        filtered["ts_local"].dt.to_period("W").dt.start_time
+        filtered["ts_local"].dt.tz_localize(None).dt.to_period("W").dt.start_time
         if not filtered.empty else pd.Series([], dtype="datetime64[ns]")
     )
     unique_weeks = sorted(week_starts.dropna().unique(), reverse=True)
@@ -1307,15 +1301,6 @@ def generate_suggestions(m):
         ))
 
     return suggestions
-
-
-SEVERITY_COLOR = {
-    "good": STATUS_GOOD,
-    "warning": STATUS_WARNING,
-    "serious": STATUS_SERIOUS,
-    "critical": STATUS_CRITICAL,
-}
-SEVERITY_ICON = {"good": "✅", "warning": "⚠️", "serious": "🔴", "critical": "🔴"}
 
 
 def tab_insights(df):
@@ -1598,13 +1583,6 @@ def render_session_pacing(df):
     st.dataframe(pacing, width='stretch', height=380)
 
 
-ASK_MODEL = "claude-opus-5"
-ASK_TIMEOUT_SECONDS = 180
-ASK_MCP_SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ask_mcp_server.py")
-# The MCP tool as Claude Code names it: mcp__<server name>__<tool name>.
-ASK_CLI_TOOL = "mcp__usage__run_sql"
-
-
 class AskError(Exception):
     """A user-presentable Ask failure: what went wrong, what to do about it,
     and (optionally) raw output for the "Technical details" expander."""
@@ -1709,9 +1687,6 @@ def _claude_cli_env():
     return env
 
 
-_CLI_AUTH_HINT = "Run `claude auth login` in a terminal, then click **Re-check**."
-
-
 @st.cache_data(ttl=60, show_spinner=False)
 def _claude_cli_status():
     """Preflight: is the CLI installed and logged in? Returns
@@ -1754,7 +1729,7 @@ def _claude_cli_status():
             "Claude Code isn't logged in",
             "Without an API key, Ask answers through your Claude Code login, "
             "but the CLI reports no active login.",
-            _CLI_AUTH_HINT,
+            CLI_AUTH_HINT,
         ).as_dict()
     status["cli_path"] = cli
     return "ok", status
@@ -1770,7 +1745,7 @@ def _classify_cli_error(text, api_status):
         return AskError(
             "Claude Code couldn't authenticate",
             "Your Claude Code login was rejected -- it may have expired or been revoked.",
-            _CLI_AUTH_HINT, text,
+            CLI_AUTH_HINT, text,
         )
     if api_status == 404 or "selected model" in lowered:
         return AskError(
@@ -2351,15 +2326,6 @@ def tab_trends(df):
 # bare error, the dashboard kicks off ingest itself and plays a build animation
 # until it completes. The same path backs the sidebar "Purge & rebuild" action.
 
-INGEST_MESSAGES = [
-    "Scanning Claude Code transcripts\u2026",
-    "Parsing token usage\u2026",
-    "Pricing sessions against the rate card\u2026",
-    "Resolving pull requests\u2026",
-    "Assembling charts and trends\u2026",
-]
-
-
 def _db_has_rows():
     """True only if usage_events exists AND holds at least one row. A file can
     exist with the schema but no data mid-first-ingest."""
@@ -2760,9 +2726,7 @@ def main():
     render_cost_hero(df, prior_df)
     render_kpi_band(df, prior_df)
 
-    # Ranked from the FULL history, not the filtered slice -- see
-    # build_model_color_map's docstring for why that matters.
-    top_models, model_color_map = build_model_color_map(df_all)
+    top_models, model_color_map = build_model_color_map(df_all, df)
     tool_calls = filter_tool_calls(load_tool_calls(get_db_mtime()), fmeta)
 
     tab1, tab2, tab3, tab4, tab5, tab_tools_, tab6 = st.tabs(
