@@ -10,6 +10,7 @@ usage, cost, PRs, and trends.
 |------|------|
 | `ingest.py` | Reads `projects/**` transcripts from every Claude Code config dir (see [Multiple accounts](#multiple-accounts)) into `usage.db`. Stdlib-only; run on a schedule by launchd. |
 | `dashboard.py` | Streamlit app: Overview, Explore, Insights, PRs, Trends, Tools, and an "Ask" tab (Claude API or Claude Code login). |
+| `constants.py` | Dashboard constants and option types: paths, filter options, theme colors, Ask settings. |
 | `ask_mcp_server.py` | Read-only SQL tool for the "Ask" tab, used directly by the API backend and as a stdio MCP server by the Claude Code backend. Stdlib-only. |
 | `run_dashboard.sh` | Launches the Streamlit server (headless, port 8501). |
 | `bin/claude-usage` | User command: start/open the dashboard, plus `--status` / `--stop` / `--update` / `--help`. |
