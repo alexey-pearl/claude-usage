@@ -135,7 +135,9 @@ DISPLAY_CURRENT="${CURRENT_RETENTION:-${DEFAULT_RETENTION_DAYS} (default, unset)
 echo "    Current setting: ${DISPLAY_CURRENT}"
 
 TARGET_RETENTION_DAYS="$SUGGESTED_RETENTION_DAYS"
-if [ -t 0 ]; then
+if [[ "$CURRENT_RETENTION" =~ ^[0-9]+$ ]] && [ "$CURRENT_RETENTION" -ge "$SUGGESTED_RETENTION_DAYS" ]; then
+    ANSWER=""  # already long enough, nothing to ask
+elif [ -t 0 ]; then
     read -r -p "    Raise retention to ${SUGGESTED_RETENTION_DAYS} days? [Y/n] " ANSWER
 else
     ANSWER=""
