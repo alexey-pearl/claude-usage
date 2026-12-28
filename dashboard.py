@@ -270,6 +270,10 @@ def inject_css():
     """Force-overrides page chrome too, not just widgets -- Streamlit can
     persist a client-cached "dark" choice that a server-side default can't
     clear."""
+    # st.segmented_control has no per-option help, so the tooltip is CSS on the
+    # button at the option's position.
+    mtd_position = list(RangePreset).index(RangePreset.MONTH_TO_DATE) + 1
+    mtd_button = f'.st-key-f_range button[data-variant="segmented_control"]:nth-of-type({mtd_position})'
     st.markdown(
         f"""
         <style>
@@ -451,6 +455,28 @@ def inject_css():
             border-color: {ACCENT} !important;
             background-color: rgba(111,92,255,0.10) !important;
             outline-color: {ACCENT} !important;
+        }}
+        /* Wrap the range buttons on narrow windows. Streamlit's default is a
+           sideways scroll, which also clips the MTD tooltip. */
+        .st-key-f_range [data-testid="stButtonGroup"] > div {{
+            flex-wrap: wrap;
+            overflow: visible;
+            mask-image: none;
+        }}
+        {mtd_button} {{ position: relative; overflow: visible !important; }}
+        {mtd_button}:hover::after {{
+            content: "Month to date: the 1st of this month through today";
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            z-index: 1000;
+            width: max-content;
+            padding: 0.3rem 0.55rem;
+            border-radius: 6px;
+            background: {INK_PRIMARY};
+            color: {SURFACE};
+            font-size: 0.8rem;
+            pointer-events: none;
         }}
         [data-testid="stTab"][aria-selected="true"] {{
             color: {ACCENT} !important;
@@ -711,7 +737,7 @@ def filter_bar(df):
     # Two stacked rows: the custom-range picker only appears for "Custom",
     # directly under the preset control rather than off to the side.
     filter_row = st.container(key="filter-bar-row")
-    widths = [2, 1.2, 1.5, 1.5] if multi_account else [2, 1.5, 1.5]
+    widths = [2.5, 1.2, 1.5, 1.5] if multi_account else [2.5, 1.5, 1.5]
     cols = filter_row.columns(widths)
     c_preset, c_repo, c_model = cols[0], cols[-2], cols[-1]
     with c_preset:
@@ -758,6 +784,10 @@ def filter_bar(df):
         # Actual calendar day (dates are stored in local time), not the
         # latest day with data, so an idle day shows as empty.
         start = end = dt.date.today()
+    elif preset == RangePreset.MONTH_TO_DATE:
+        # Calendar month, like "Today": the 1st through today inclusive.
+        end = dt.date.today()
+        start = end.replace(day=1)
     elif preset is not None and preset in PRESET_DAYS:
         start = max_date - dt.timedelta(days=PRESET_DAYS[preset])
         end = max_date
@@ -765,9 +795,9 @@ def filter_bar(df):
         start, end = custom_range
     else:
         start, end = min_date, max_date
-    st.session_state["_bounded_range"] = (
-        (max(start, min_date), end) if preset == RangePreset.TODAY or preset in PRESET_DAYS else None
-    )
+    calendar_presets = (RangePreset.TODAY, RangePreset.MONTH_TO_DATE)
+    bounded = preset in calendar_presets or preset in PRESET_DAYS
+    st.session_state["_bounded_range"] = (max(start, min_date), end) if bounded else None
 
     out = df[(df["date"].dt.date >= start) & (df["date"].dt.date <= end)]
     if accounts:
