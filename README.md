@@ -84,9 +84,12 @@ make help            # all targets
 - **Venv:** the dev targets use the checkout's own `.venv`, not the installed
   app's `~/.local/share/claude-usage/venv`, so a branch's dependency changes
   never reach the installed dashboard. `make venv` creates or syncs it from
-  `requirements.txt`. To add or remove a dependency, edit `requirements.txt`
-  and run `make venv-clean venv`. `make info` prints the venv path and any venv
-  active in your shell.
+  `requirements-dev.txt` (`requirements.txt` plus dev-only tools). To add or
+  remove a dependency, edit `requirements.txt` and run `make venv-clean venv`.
+  `make info` prints the venv path and any venv active in your shell.
+- **Auto-reload:** saving `dashboard.py` or a module it imports reruns the
+  open page. Changes to `requirements*.txt` or `.streamlit/config.toml` need a
+  restart.
 - **Data:** the dev targets read the database the scheduled ingest writes to:
   `CLAUDE_USAGE_DATA_DIR` if set, else the value in the launchd job.
 - **Schema changes:** the dashboard doesn't migrate the database, so `make dev`
