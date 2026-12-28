@@ -12,9 +12,11 @@ PLIST := $(HOME)/Library/LaunchAgents/com.robindebled.claude-usage-ingest.plist
 
 # The checkout's own venv, separate from the installed app's
 # ($(INSTALL_DIR)/venv), so dependency changes on a branch never affect the
-# installed dashboard. Created and synced from requirements.txt by `make venv`.
+# installed dashboard. Created and synced from requirements-dev.txt by `make venv`.
 VENV ?= $(CURDIR)/.venv
 STREAMLIT := $(VENV)/bin/streamlit
+# Rerun the dashboard when a source file is saved.
+DEV_FLAGS := --server.runOnSave true
 
 # The database the scheduled ingest writes to: CLAUDE_USAGE_DATA_DIR if set,
 # else the value in the launchd job, else the ingest default.
@@ -39,10 +41,10 @@ info:  ## Show the venv, databases and schema versions in use
 	@echo "snapshot dir:      $(SNAPSHOT_DIR) $$([ -f $(SNAPSHOT_DIR)/usage.db ] || echo '(none yet)')"
 	@echo "installed server:  $$($(INSTALL_DIR)/bin/claude-usage --status 2>/dev/null | head -1)"
 
-venv:  ## Create or sync the checkout's venv from requirements.txt
+venv:  ## Create or sync the checkout's venv from requirements-dev.txt
 	@[ -x $(VENV)/bin/pip ] || python3 -m venv $(VENV)
 	@$(VENV)/bin/pip install --quiet --upgrade pip
-	@$(VENV)/bin/pip install --quiet -r requirements.txt
+	@$(VENV)/bin/pip install --quiet -r requirements-dev.txt
 	@echo "venv ready: $(VENV) ($$($(VENV)/bin/python --version))"
 	@echo "To add or remove a dependency: edit requirements.txt, then run 'make venv-clean venv'."
 
@@ -67,11 +69,11 @@ dev: $(STREAMLIT) check-schema  ## Stop the installed dashboard and run this che
 	@$(INSTALL_DIR)/bin/claude-usage --stop >/dev/null 2>&1 || true
 	@echo "venv: $(VENV)  data: $(LIVE_DATA_DIR)  url: http://localhost:$(PORT)"
 	@echo "Ctrl+C to stop; run 'claude-usage' to bring back the installed dashboard."
-	CLAUDE_USAGE_DATA_DIR=$(LIVE_DATA_DIR) $(STREAMLIT) run dashboard.py --server.port $(PORT)
+	CLAUDE_USAGE_DATA_DIR=$(LIVE_DATA_DIR) $(STREAMLIT) run dashboard.py --server.port $(PORT) $(DEV_FLAGS)
 
 dev-side: $(STREAMLIT) check-schema  ## Run this checkout's dashboard on SIDE_PORT, next to the installed one
 	@echo "venv: $(VENV)  data: $(LIVE_DATA_DIR)  url: http://localhost:$(SIDE_PORT)"
-	CLAUDE_USAGE_DATA_DIR=$(LIVE_DATA_DIR) $(STREAMLIT) run dashboard.py --server.port $(SIDE_PORT)
+	CLAUDE_USAGE_DATA_DIR=$(LIVE_DATA_DIR) $(STREAMLIT) run dashboard.py --server.port $(SIDE_PORT) $(DEV_FLAGS)
 
 snapshot:  ## Copy the live database into SNAPSHOT_DIR
 	@mkdir -p $(SNAPSHOT_DIR)
@@ -82,7 +84,7 @@ ingest-snapshot: snapshot  ## Run this checkout's ingest (and migrations) agains
 
 dev-snapshot: $(STREAMLIT) ingest-snapshot  ## Snapshot, migrate it with this checkout's ingest, and run the dashboard on SIDE_PORT
 	@echo "venv: $(VENV)  data: $(SNAPSHOT_DIR) (copy)  url: http://localhost:$(SIDE_PORT)"
-	CLAUDE_USAGE_DATA_DIR=$(SNAPSHOT_DIR) $(STREAMLIT) run dashboard.py --server.port $(SIDE_PORT)
+	CLAUDE_USAGE_DATA_DIR=$(SNAPSHOT_DIR) $(STREAMLIT) run dashboard.py --server.port $(SIDE_PORT) $(DEV_FLAGS)
 
 install:  ## Install this checkout as the claude-usage app (no git pull), keeping the live data dir
 	CLAUDE_USAGE_DATA_DIR=$(LIVE_DATA_DIR) ./install.sh

@@ -1,0 +1,4 @@
+# Dev-only tools for the checkout's venv (make venv); not installed with the app.
+-r requirements.txt
+# Lets Streamlit detect saved files through macOS file events instead of polling.
+watchdog==7.1.1
