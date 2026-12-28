@@ -36,6 +36,7 @@ class RangePreset(StrEnum):
     """The date-range options. Values are both the button labels and what the
     URL and localStorage store, so renaming one drops saved selections."""
     TODAY = "Today"
+    MONTH_TO_DATE = "MTD"
     LAST_7_DAYS = "7d"
     LAST_30_DAYS = "30d"
     LAST_90_DAYS = "90d"
